@@ -62,7 +62,7 @@ python ethical_scanner.py
 ```
 
 1. Enter the target URL (a missing scheme defaults to `https://`). Optionally set a **delay**, a **timeout** and a **scope file** in the row below it (see [Scope file](#scope-file)).
-2. Click **FULL SCAN** and follow progress in the live log. The target is checked first, so a dead address stops right away instead of producing fake findings. **STOP** interrupts a running scan and keeps the partial results.
+2. Click **FULL SCAN** and follow progress in the live log. The target is checked first, so a dead address stops right away instead of producing fake findings. Toggle **CRAWL** to also test same-origin pages linked from the target (up to 25 pages, 3 hops; the CLI's `--max-pages` / `--max-depth` let you change this). **STOP** interrupts a running scan and keeps the partial results.
 3. Review findings in the **Vulnerabilities** tab and the **CMS Detection** tab.
 4. Export with **HTML** or **PDF** (bottom right). Reports are written to the current directory.
 
@@ -143,6 +143,9 @@ python ethical_scanner_cli.py http://localhost:3000 \
 | `-q`, `--no-color` | Hide the live log / disable colors |
 | `-y`, `--yes` | Confirm that you are authorized to test the target (otherwise you are asked) |
 | `--allow-destructive` | Required to use SQLi payloads that modify or delete data (lab databases only) |
+| `--crawl` | Follow same-origin links from the target page and test every page found |
+| `--max-pages N` | Crawl limit: stop after N pages (default: 25) |
+| `--max-depth N` | Crawl limit: stop after N hops from the target page (default: 3) |
 | `--delay SECONDS` | Minimum pause between two requests (rate limit), e.g. `--delay 1` |
 | `--timeout SECONDS` | Timeout applied to every request |
 | `--scope-file FILE` | Allowed targets: the scan is refused for any other host, and every request that leaves the scope (redirects and form actions included) is blocked |
@@ -170,13 +173,14 @@ python ethical_scanner_cli.py https://app.example.com --scope-file scope.txt --d
 - `ethical_scanner_cli.py`: the command-line front end, built on the same engine.
 - `RequestPolicy`: wraps every HTTP request, redirects included, to apply the scope file, the delay and the timeout (GUI and CLI).
 
-The scan order is: target check, HTTPS, headers, paths, forms, CMS. For each form field, payloads are tried one at a time and testing stops at the first hit per form and per vulnerability type.
+The scan order is: target check, HTTPS, headers, paths, same-origin crawl (if enabled), forms (on every page found), CMS. For each form field, payloads are tried one at a time and testing stops at the first hit per form and per vulnerability type.
 
 ## Limitations
 
 This is a lightweight first-pass tool, not a replacement for Burp Suite, ZAP or sqlmap.
 
-- Scans **only the single URL you provide**: no crawling, so forms on other pages are not tested.
+- Without `--crawl` / the CRAWL toggle, only the single URL you provide is tested.
+- Crawling follows links found in `<a href>` tags only (not JavaScript-driven navigation), stays on the same scheme and host as the target, and does not read or honor `robots.txt`.
 - SQLi detection is **error-based only**. Blind, boolean and time-based injection are not detected.
 - XSS detection is string reflection, so it cannot tell whether the payload is actually exploitable in context. Confirm manually.
 - Path checks treat any `200` as exposed, so sites with soft-404 pages can produce false positives.
@@ -187,7 +191,6 @@ Treat every finding as a lead to verify, not as proof.
 
 ## Roadmap ideas
 
-- Crawl same-origin links and test the forms found
 - Time-based and boolean SQLi detection
 - Threads (requests are sequential today)
 - JSON / SARIF export for CI pipelines
