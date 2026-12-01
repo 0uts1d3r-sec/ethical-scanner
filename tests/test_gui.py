@@ -206,3 +206,48 @@ def test_stop_during_the_target_check_starts_no_scan(app, serve):
     assert "=== STOPPED ===" in text
     assert app.scan_results == []
     assert str(app.scan_btn.cget("state")) == "normal"
+
+
+MULTI_PAGE = {
+    "/": (200, '<html><a href="/contact">contact</a></html>', {}),
+    "/contact": (
+        200,
+        '<html><form action="/send" method="get"><input name="msg"></form></html>',
+        {},
+    ),
+    "/send": (200, lambda qs: "<html>" + qs.get("msg", [""])[0] + "</html>", {}),
+}
+
+
+def test_crawl_toggle_defaults_to_off_and_can_be_switched(app):
+    assert app.crawl_enabled is False
+    assert "OFF" in app.crawl_btn.cget("text")
+    app._toggle_crawl()
+    assert app.crawl_enabled is True
+    assert "ON" in app.crawl_btn.cget("text")
+    app._toggle_crawl()
+    assert app.crawl_enabled is False
+
+
+def test_scan_without_crawl_only_tests_the_root_page(app, serve):
+    run_scan(app, serve(MULTI_PAGE))
+    assert not any(v["type"] == "Reflected XSS (Form)" for v in app.scan_results)
+    assert "Crawl:" not in log_text(app)
+
+
+def test_scan_with_crawl_follows_same_origin_links(app, serve):
+    app._toggle_crawl()
+    run_scan(app, serve(MULTI_PAGE))
+    text = log_text(app)
+    assert "Crawl: same-origin, up to 25 pages, depth 3" in text
+    assert "Found page" in text
+    assert any(v["type"] == "Reflected XSS (Form)" for v in app.scan_results)
+
+
+def test_crawl_choice_survives_a_stop_and_the_next_scan(app, serve):
+    app._toggle_crawl()
+    url = serve(MULTI_PAGE)
+    run_scan(app, url, delay="0.3", stop_after=0.2)
+    assert app.crawl_enabled is True  # STOP does not reset the user's choice
+    run_scan(app, url)
+    assert any(v["type"] == "Reflected XSS (Form)" for v in app.scan_results)

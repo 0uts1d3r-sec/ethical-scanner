@@ -143,3 +143,32 @@ def test_version_flag(capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main(["--version"])
     assert exc.value.code == 0
+
+
+MULTI_PAGE_SITE = {
+    "/": (200, '<html><a href="/contact">contact</a></html>', {}),
+    "/contact": (
+        200,
+        '<html><form action="/send" method="get"><input name="msg"></form></html>',
+        {},
+    ),
+    "/send": (200, lambda qs: "<html>" + qs.get("msg", [""])[0] + "</html>", {}),
+}
+
+
+def test_crawl_is_off_by_default(serve, capsys):
+    assert cli.main([serve(MULTI_PAGE_SITE), "--yes", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert not any(f["type"] == "Reflected XSS (Form)" for f in report["findings"])
+
+
+def test_crawl_flag_finds_vulnerabilities_on_other_pages(serve, capsys):
+    assert cli.main([serve(MULTI_PAGE_SITE), "--yes", "--crawl", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert any(f["type"] == "Reflected XSS (Form)" for f in report["findings"])
+
+
+def test_max_pages_and_max_depth_are_accepted(serve):
+    argv = [serve(MULTI_PAGE_SITE), "--yes", "-q", "--no-color",
+            "--crawl", "--max-pages", "2", "--max-depth", "1"]
+    assert cli.main(argv) == 0

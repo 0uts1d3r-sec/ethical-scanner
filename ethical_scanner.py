@@ -10,6 +10,7 @@ import math
 import ipaddress
 import sys
 import threading
+from collections import deque
 import re
 import os
 from html import escape
@@ -507,6 +508,9 @@ class ScanEngine(threading.Thread):
         vuln_callback,
         cms_callback,
         done_callback,
+        crawl=False,
+        max_pages=25,
+        max_depth=3,
     ):
         super().__init__(daemon=True)
         if not url.startswith("http"):
@@ -523,6 +527,9 @@ class ScanEngine(threading.Thread):
         self.finish = done_callback
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": "EthicalScanner"})
+        self.crawl = crawl
+        self.max_pages = max(1, int(max_pages))
+        self.max_depth = max(0, int(max_depth))
 
     def record_vuln(self, vuln_type, severity, description, detail=""):
         vuln = {
@@ -589,17 +596,69 @@ class ScanEngine(threading.Thread):
             except Exception:
                 pass
 
-    def test_forms(self):
+    @staticmethod
+    def _page_key(url):
+        """Identify a page by its scheme, host, path and query (ignore #fragments)."""
+        p = urlparse(url)
+        return (p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/") or "/", p.query)
+
+    def discover_pages(self):
+        """Breadth-first same-origin crawl starting at self.url.
+        Stops at self.max_pages pages or self.max_depth hops, whichever comes first."""
+        self.log(
+            f"Crawling same-origin links (max {self.max_pages} pages, depth {self.max_depth})...",
+            "info",
+        )
+        origin = (urlparse(self.url).scheme.lower(), urlparse(self.url).netloc.lower())
+        seen = {self._page_key(self.url)}
+        pages = [self.url]
+        queue = deque([(self.url, 0)])
+
+        while queue and len(pages) < self.max_pages:
+            current, depth = queue.popleft()
+            if depth >= self.max_depth:
+                continue
+            try:
+                r = self.session.get(current, timeout=10, verify=False)
+                soup = BeautifulSoup(r.text, "html.parser")
+            except Exception as e:
+                self.log(f"  Crawl error on {current}: {short_error(e)}", "warn")
+                continue
+            for a in soup.find_all("a", href=True):
+                href = a["href"].strip()
+                if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                    continue
+                link = urljoin(current, href)
+                parsed = urlparse(link)
+                if parsed.scheme not in ("http", "https"):
+                    continue
+                if (parsed.scheme.lower(), parsed.netloc.lower()) != origin:
+                    continue
+                key = self._page_key(link)
+                if key in seen:
+                    continue
+                seen.add(key)
+                pages.append(link)
+                queue.append((link, depth + 1))
+                self.log(f"  [+] Found page: {link}", "info")
+                if len(pages) >= self.max_pages:
+                    break
+
+        self.log(f"  {len(pages)} page(s) to scan", "ok")
+        return pages
+
+    def test_forms(self, url=None):
         self.log(
             f"Scanning HTML forms ({len(self.sql_payloads)} SQLi payloads, {len(self.xss_payloads)} XSS)...",
             "info",
         )
         try:
-            r = self.session.get(self.url, timeout=10, verify=False)
+            url = url or self.url
+            r = self.session.get(url, timeout=10, verify=False)
             soup = BeautifulSoup(r.text, "html.parser")
             forms = []
             for form in soup.find_all("form"):
-                action = urljoin(self.url, form.get("action", ""))
+                action = urljoin(url, form.get("action", ""))
                 method = form.get("method", "get").lower()
                 fields = {
                     inp.get("name"): inp.get("value", "test")
@@ -646,7 +705,7 @@ class ScanEngine(threading.Thread):
                                     "SQLi (Form)",
                                     "Critical",
                                     f"Field '{field}' is vulnerable to SQL injection.",
-                                    f"Payload #{j + 1}: {payload[:80]}",
+                                    f"Page: {url} | Payload #{j + 1}: {payload[:80]}",
                                 )
                                 self.log(
                                     f"  [HIT] SQLi: field '{field}' | payload #{j + 1}",
@@ -679,7 +738,7 @@ class ScanEngine(threading.Thread):
                                     "Reflected XSS (Form)",
                                     "High",
                                     f"Field '{field}' reflects unfiltered code.",
-                                    f"Payload #{j + 1}: {payload[:80]}",
+                                    f"Page: {url} | Payload #{j + 1}: {payload[:80]}",
                                 )
                                 self.log(
                                     f"  [HIT] XSS: field '{field}' | payload #{j + 1}",
@@ -768,7 +827,9 @@ class ScanEngine(threading.Thread):
             self.test_https()
             self.test_headers()
             self.test_paths()
-            self.test_forms()
+            pages = self.discover_pages() if self.crawl else [self.url]
+            for page in pages:
+                self.test_forms(page)
             self.detect_cms()
         except Exception as e:
             self.log(f"Critical error: {e}", "warn")
@@ -1259,6 +1320,28 @@ class ScannerApp(tk.Tk if GUI_AVAILABLE else object):
         tk.Button(bar, text=" Clear ", command=self._clear_scope, **button_style).pack(
             side="left"
         )
+        self.crawl_enabled = False
+        self.crawl_btn = tk.Button(
+            bar,
+            text=" CRAWL: OFF ",
+            command=self._toggle_crawl,
+            font=("Courier New", 10),
+            bg=PRIMARY,
+            fg=TEXT,
+            activebackground=BORDER,
+            activeforeground=TEXT,
+            relief="flat",
+            cursor="hand2",
+        )
+        self.crawl_btn.pack(side="left", padx=(16, 0))
+
+
+    def _toggle_crawl(self):
+        self.crawl_enabled = not self.crawl_enabled
+        if self.crawl_enabled:
+            self.crawl_btn.config(text=" CRAWL: ON ", bg=ACCENT, fg=INK)
+        else:
+            self.crawl_btn.config(text=" CRAWL: OFF ", bg=PRIMARY, fg=TEXT)
 
     def _add_stop_button(self):
         """STOP button at the right end of the limits bar (enabled during a scan)."""
@@ -1352,6 +1435,8 @@ class ScannerApp(tk.Tk if GUI_AVAILABLE else object):
             self.log_msg(f"  Delay: {policy.delay:g} s between requests", "info")
         if policy.timeout:
             self.log_msg(f"  Timeout: {policy.timeout:g} s per request", "info")
+        if self.crawl_enabled:
+            self.log_msg(f"  Crawl: same-origin, up to 25 pages, depth 3", "info")
 
     def _end_policy(self):
         """Remove the request limits once the scan is over and report what they did."""
@@ -1916,7 +2001,10 @@ FOR AUTHORIZED, ETHICAL USE ONLY
             vuln_callback=self.add_vuln,
             cms_callback=self.update_cms_ui,
             done_callback=self.scan_done,
-        )
+            crawl=self.crawl_enabled,
+            max_pages=25,
+            max_depth=3,
+            )
         self._log_limits(policy)
         policy.activate()
         self.policy = policy

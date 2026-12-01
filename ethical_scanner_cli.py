@@ -263,6 +263,14 @@ def build_parser():
                    help="allowed targets, one per line (example.com, *.example.com, "
                         "10.0.0.0/24); any request outside the list is blocked, "
                         "redirects and form actions included")
+    p.add_argument("--crawl", action="store_true",
+                   help="follow same-origin links from the target page and test "
+                        "every page found (up to --max-pages / --max-depth)")
+    p.add_argument("--max-pages", type=int, default=25, metavar="N",
+                   help="crawl limit: stop after N pages (default: 25)")
+    p.add_argument("--max-depth", type=int, default=3, metavar="N",
+                   help="crawl limit: stop after N hops from the target page "
+                        "(default: 3)")
     p.add_argument("-o", "--output", metavar="FILE",
                    help="save a report; format from extension (.json .html .pdf .txt)")
     p.add_argument("--json", action="store_true",
@@ -349,7 +357,8 @@ def main(argv=None):
             url, manager.sql_payloads, manager.xss_payloads,
             log_callback=on_log, vuln_callback=lambda v: None,
             cms_callback=lambda c: None,
-            done_callback=lambda results, cms: finished.set())
+            done_callback=lambda results, cms: finished.set(),
+            crawl=args.crawl, max_pages=args.max_pages, max_depth=args.max_depth)
 
         out.line(f"=== SCAN: {engine.url} ===", "bold")
         engine.start()

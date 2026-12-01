@@ -54,7 +54,7 @@ def serve():
 def scan():
     """Run the scan engine synchronously and return the finished engine."""
 
-    def _scan(url, sql=None, xss=None):
+    def _scan(url, sql=None, xss=None, engine_kwargs=None):
         engine = core.ScanEngine(
             url,
             sql or core.DEFAULT_SQL_PAYLOADS,
@@ -63,6 +63,7 @@ def scan():
             vuln_callback=lambda vuln: None,
             cms_callback=lambda cms: None,
             done_callback=lambda results, cms: None,
+            **(engine_kwargs or {}),
         )
         engine.run()
         return engine
